@@ -1,0 +1,5 @@
+# Routes that only exist on one server, such as the redirection of a former address.
+#
+# Empty in this repository: econoris-wrapper mounts the private file env/proxy/instance-routes.yml
+# of the server over this one. It must stay here even so, because Docker cannot add a file to
+# the dynamic/ folder, which is mounted read-only.
