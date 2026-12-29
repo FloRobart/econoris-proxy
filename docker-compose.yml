@@ -65,6 +65,11 @@ services:
 
       - --providers.file.directory=/etc/traefik/dynamic
 
+    # Read by the templates of dynamic/
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set}
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN must be set}
+
     ports:
       - 80:80
       - 443:443
