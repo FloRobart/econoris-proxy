@@ -10,8 +10,9 @@ Ce dépôt déclare tout ce qui est exposé : les routes, et ce qui leur est com
 - [Table des matières](#table-des-matières)
 - [Structure](#structure)
 - [Mettre en service](#mettre-en-service)
+- [Domaines](#domaines)
 - [Exposer un service](#exposer-un-service)
-- [Ancienne adresse](#ancienne-adresse)
+- [Routes propres à un serveur](#routes-propres-à-un-serveur)
 - [Limite de requêtes](#limite-de-requêtes)
 - [Mettre à jour Traefik](#mettre-à-jour-traefik)
 - [Sécurité](#sécurité)
@@ -21,9 +22,10 @@ Ce dépôt déclare tout ce qui est exposé : les routes, et ce qui leur est com
 ```
 econoris-proxy/
 ├── docker-compose.yml          ← Traefik
-├── .env.example                ← réglages de cette machine
+├── .env.example                ← domaines et réglages de cette machine
 └── dynamic/
-    ├── routes.yml              ← tout ce qui est exposé : domaines et services
+    ├── routes.yml              ← routes de l'API, de l'application et du site vitrine
+    ├── instance-routes.yml     ← vide ici : routes propres à un serveur
     ├── rate-limit.yml          ← limite de requêtes par IP
     ├── security-headers.yml    ← en-têtes appliqués à toutes les routes
     └── tls.yml                 ← options TLS de toutes les routes
@@ -33,9 +35,22 @@ econoris-proxy/
 
 Il n'y a rien à lancer depuis ce dépôt : tout passe par `econoris-wrapper`, dont le README décrit la mise en service.
 
-Le réglage de cette machine se trouve dans `env/proxy/.env` du wrapper. `LETSENCRYPT_EMAIL` doit y être rempli.
+Les domaines et `LETSENCRYPT_EMAIL` se règlent dans le `.env` à la racine du wrapper, qui les recopie dans `env/proxy/.env` à chaque déploiement.
 
 Compose crée le réseau `traefik-net` avec IPv6. Sans IPv6 sur ce réseau, Docker relaierait les visiteurs IPv6 en IPv4 et leur adresse serait perdue : ils partageraient tous la même limite de requêtes. Les domaines ont des enregistrements `AAAA`, donc ce cas se produirait réellement.
+
+# Domaines
+
+Les domaines de l'application et de l'API ne sont pas écrits dans les routes : elles servent telles quelles sur n'importe quel serveur. Traefik lit les fichiers de `dynamic/` comme des modèles Go, et y remplace `{{ env "API_DOMAIN" }}` par la variable de son conteneur, que lui donne `docker-compose.yml` :
+
+| Variable | Adresse |
+| --- | --- |
+| `APP_DOMAIN` | L'application web. |
+| `API_DOMAIN` | L'API. |
+
+Le site vitrine fait exception : son domaine est écrit dans `routes.yml`, car ce site n'existe que pour `econoris.fr`. `www.econoris.fr` redirige vers cette adresse.
+
+⚠️ Traefik exécute aussi les accolades doubles écrites dans un commentaire : ne pas y mettre d'exemple.
 
 # Exposer un service
 
@@ -43,13 +58,13 @@ Compose crée le réseau `traefik-net` avec IPv6. Sans IPv6 sur ce réseau, Dock
 
     ```yaml
     services:
-      econoris-vitrine:
+      econoris-app:
         networks:
-          - econoris-vitrine-net
+          - econoris-app-net
 
     networks:
-      econoris-vitrine-net:
-        name: econoris-vitrine-net
+      econoris-app-net:
+        name: econoris-app-net
         internal: true
     ```
 
@@ -59,25 +74,25 @@ Compose crée le réseau `traefik-net` avec IPv6. Sans IPv6 sur ce réseau, Dock
     services:
       traefik:
         networks:
-          - econoris-vitrine-net
+          - econoris-app-net
     ```
 
-3. Dans `dynamic/routes.yml` de ce dépôt, déclarer son routeur et son service. Traefik joint le service par son nom :
+3. Dans `docker-compose.yml` de ce dépôt, donner à Traefik la variable de son domaine (`environment`). Puis, dans `dynamic/`, déclarer son routeur et son service. Traefik joint le service par son nom :
 
     ```yaml
     http:
       routers:
-        econoris-vitrine:
-          rule: "Host(`econoris.fr`)"
+        econoris-app:
+          rule: 'Host(`{{ env "APP_DOMAIN" }}`)'
           entryPoints:
             - websecure
-          service: econoris-vitrine
+          service: econoris-app
 
       services:
-        econoris-vitrine:
+        econoris-app:
           loadBalancer:
             servers:
-              - url: "http://econoris-vitrine:8080"
+              - url: "http://econoris-app:8080"
             healthCheck:
               path: /
               interval: 10s
@@ -92,11 +107,33 @@ Il n'y a rien d'autre à déclarer : le certificat `le`, les en-têtes de sécur
 
 Si un service est arrêté, sa route reste déclarée : le visiteur reçoit une erreur `502` ou `503`.
 
-# Ancienne adresse
+# Routes propres à un serveur
 
-`econoris.florobart.fr`, l'ancienne adresse de l'application web, redirige vers `econoris.fr` (redirection permanente `301`), quelle que soit la page demandée : les favoris des utilisateurs mènent au site vitrine, qui renvoie vers l'application. L'ancienne adresse de l'API n'est plus servie.
+Une route qui n'a de sens que sur un serveur, comme la redirection d'une ancienne adresse, ne va pas dans ce dépôt. Elle s'écrit dans `env/proxy/instance-routes.yml` du wrapper, un fichier privé monté à la place de `dynamic/instance-routes.yml`, qui est vide ici. Par exemple, pour rediriger toutes les pages d'une ancienne adresse vers l'application :
 
-La redirection se fait ici et non dans le DNS : le DNS ne fait que diriger le navigateur vers le serveur, c'est Traefik qui doit lui répondre en HTTPS, avec un certificat pour l'ancien domaine. L'enregistrement `A` de `econoris.florobart.fr` doit donc rester en place tant que la redirection est utile. Pour la supprimer, retirer le routeur `econoris-legacy-app` et son middleware de `dynamic/routes.yml`.
+```yaml
+http:
+  routers:
+    former-app:
+      rule: "Host(`old.example.com`)"
+      entryPoints:
+        - websecure
+      middlewares:
+        - former-app-redirect
+      # Nothing is served: the middleware answers with the redirection
+      service: noop@internal
+
+  middlewares:
+    former-app-redirect:
+      redirectRegex:
+        regex: '^https?://old\.example\.com/.*'
+        replacement: "https://app.example.com/"
+        permanent: true
+```
+
+La redirection se fait ici et non dans le DNS : le DNS ne fait que diriger le navigateur vers le serveur, c'est Traefik qui doit lui répondre en HTTPS, avec un certificat pour l'ancien domaine. L'enregistrement `A` de l'ancienne adresse doit donc rester en place tant que la redirection est utile.
+
+L'ancienne adresse d'une API se sert au lieu de se rediriger, avec `service: econoris-api` et sans middleware : une redirection perdrait le contenu des requêtes `POST`.
 
 # Limite de requêtes
 
@@ -104,7 +141,7 @@ Chaque adresse IP a droit à **30 requêtes par seconde en continu, avec des pic
 
 Le réglage est dans `dynamic/rate-limit.yml`, où le calcul est expliqué. Une modification part au prochain `deploy.sh` du wrapper, une fois sur `main`.
 
-Un routeur de `dynamic/routes.yml` peut ajouter une limite plus stricte, par exemple sur la connexion. Une limite plus large que celle-ci n'aurait aucun effet.
+Un routeur de `dynamic/` peut ajouter une limite plus stricte, par exemple sur la connexion. Une limite plus large que celle-ci n'aurait aucun effet.
 
 # Mettre à jour Traefik
 
@@ -115,6 +152,6 @@ Pour mettre à jour à la main, changer la version et le digest des deux lignes 
 # Sécurité
 
 - **Traefik n'a aucun accès à l'API Docker.** Le socket Docker n'est monté dans aucun conteneur. Si Traefik était compromis, il ne pourrait ni lire les variables, les journaux et les fichiers des autres conteneurs, ni agir sur eux.
-- **Un conteneur ne peut pas se déclarer une route.** Seul `dynamic/routes.yml` expose un service : une image piégée ne peut ni s'exposer, ni détourner un domaine.
+- **Un conteneur ne peut pas se déclarer une route.** Seules les routes de `dynamic/` exposent un service : une image piégée ne peut ni s'exposer, ni détourner un domaine.
 - **Traefik est le seul lien entre les services exposés.** Chacun a son réseau, sans accès à Internet si possible, et aucun ne peut en joindre un autre. Traefik, lui, les atteint tous : un service ne doit donc pas faire confiance à un appel sous prétexte qu'il vient de son réseau, et une base de données n'a jamais sa place sur un réseau de Traefik.
 - **Le HSTS couvre les sous-domaines** : un navigateur qui a visité un domaine refusera le HTTP sur tous ses sous-domaines pendant un an. Tout nouveau sous-domaine doit donc être en HTTPS dès le départ.
